@@ -1,0 +1,39 @@
+[project]
+name = "orderweave"
+version = "0.1.0"
+description = "Stateful multi-agent retail support with LangGraph, MCP, guarded transactions and hybrid retrieval."
+license = "MIT"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "anthropic==0.40.0",
+    "fastapi==0.115.5",
+    "uvicorn[standard]==0.32.1",
+    "pydantic==2.10.3",
+    "python-multipart==0.0.12",
+    "redis==5.2.1",
+    # Chroma 0.5 requires chroma-hnswlib, which lacks a Windows CPython 3.12 wheel.
+    "chromadb==1.0.21; sys_platform == 'win32'",
+    "chromadb==0.5.23; sys_platform != 'win32'",
+    "prometheus-client==0.21.1",
+    "httpx==0.28.1",
+    "python-dotenv==1.0.1",
+    "mcp==1.12.4",
+    "langgraph==1.2.16",
+    "langgraph-checkpoint-sqlite==3.1.2",
+    "psycopg[binary,pool]>=3.2,<4",
+    "langgraph-checkpoint-postgres>=3,<4",
+    "pgvector>=0.3,<1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==8.3.4",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

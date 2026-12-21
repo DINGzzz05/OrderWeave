@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>RRF 调参实验台 · OrderWeave</title>
+<style>
+  :root { font: 15px/1.55 "Segoe UI", "Microsoft YaHei", sans-serif; color: #edf1f8; background: #10141d;
+    --surface: #171d29; --border: #323c4e; --muted: #a9b4c8; --accent: #f6bb8b; --mint: #83d9c0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { width: min(1080px, calc(100% - 40px)); margin: 50px auto; }
+  header { display: flex; justify-content: space-between; align-items: end; gap: 20px; margin-bottom: 28px; }
+  h1 { font-size: clamp(28px, 5vw, 44px); letter-spacing: -.035em; line-height: 1.15; margin: 0 0 10px; }
+  h2 { font-size: 19px; line-height: 1.25; margin: 0; }
+  p { margin: 0; color: var(--muted); }
+  output, .numeric { font-variant-numeric: tabular-nums; }
+  .scope { text-align: right; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: 1fr 1.1fr; gap: 18px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 23px; min-width: 0; }
+  .card-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+  .control { padding: 15px 0; border-top: 1px solid var(--border); }
+  .control label { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 600; }
+  output { min-width: 54px; color: var(--accent); border: 1px solid #503f37; background: #27212a;
+    padding: 2px 8px; border-radius: 6px; text-align: center; }
+  input[type=range] { accent-color: var(--accent); display: block; width: 100%; margin: 12px 0 4px; cursor: pointer; }
+  .scale { display: flex; justify-content: space-between; gap: 7px; font-size: 12px; color: var(--muted); }
+  button { font: inherit; font-weight: 600; cursor: pointer; border-radius: 7px; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+  button:disabled { opacity: .55; cursor: default; }
+  .plain { background: transparent; border: 1px solid var(--border); color: #dce6f8; padding: 5px 11px; font-size: 13px; white-space: nowrap; }
+  .plain:hover { background: #263044; }
+  .primary { border: 1px solid transparent; background: var(--accent); color: #231b19; padding: 11px 15px; width: 100%; }
+  .primary:hover:enabled { background: #ffcbab; }
+  .status { color: var(--muted); font-size: 13px; min-height: 22px; margin-top: 11px; }
+  .status.failed { color: #ffadac; }
+  .result-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
+  .metric { min-width: 0; background: #111722; border: 1px solid #30394a; border-radius: 9px; padding: 11px; }
+  .metric b { display: block; font-size: clamp(19px, 3vw, 27px); color: var(--mint); }
+  .metric span { color: var(--muted); font-size: 12px; }
+  #metrics-note, .explanation { margin-top: 13px; font-size: 13px; }
+  .bar-row { display: grid; grid-template-columns: 55px 1fr 67px; align-items: center; gap: 10px; font-size: 13px; margin-top: 14px; }
+  .track { background: #111722; border-radius: 7px; height: 9px; overflow: hidden; }
+  .fill { width: 0; height: 100%; background: var(--mint); border-radius: inherit; transition: width .2s ease; }
+  .bar-row:first-child .fill { background: var(--accent); }
+  .detail { color: var(--muted); text-align: right; }
+  .leaderboard { margin-top: 18px; }
+  .leaderboard .card-title { margin-bottom: 8px; }
+  .order { font-size: 12px; text-align: right; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; min-width: 565px; border-collapse: collapse; text-align: left; }
+  td, th { border-bottom: 1px solid var(--border); padding: 11px 7px; font-size: 13px; }
+  tr:last-child td { border-bottom: 0; }
+  th { color: var(--muted); font-weight: 500; }
+  tbody tr:first-child td:first-child, tbody tr:first-child td:nth-child(2) { font-weight: 700; color: var(--accent); }
+  td:last-child { text-align: right; }
+  .empty { padding: 12px 0 2px; font-size: 13px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 760px) {
+    main { margin: 30px auto; width: calc(100% - 28px); }
+    header { display: block; margin-bottom: 18px; }
+    .scope { margin-top: 11px; text-align: left; }
+    .grid { grid-template-columns: 1fr; }
+    .card { padding: 17px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .fill { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>RRF 调参实验台</h1>
+      <p>用 TechManualQA-700 比较手册检索配置。</p>
+    </div>
+    <p class="scope" id="scope">正在核对评测范围…</p>
+  </header>
+  <div class="grid">
+    <section class="card" aria-labelledby="parameters-title">
+      <div class="card-title">
+        <h2 id="parameters-title">检索参数</h2>
+        <button class="plain" id="reset" type="button">恢复默认</button>
+      </div>
+      <form id="parameters">
+        <div class="control">
+          <label for="constant">RRF 常数 <output id="value-constant" for="constant">60</output></label>
+          <input id="constant" type="range" min="1" max="150" value="60">
+          <div class="scale"><span>1 · 更看重前几名</span><span>150 · 名次差异更平缓</span></div>
+        </div>
+        <div class="control">
+          <label for="bm25_percent">两路权重 <output id="value-bm25_percent" for="bm25_percent">50 / 50</output></label>
+          <input id="bm25_percent" type="range" min="0" max="100" value="50" aria-describedby="weight-help">
+          <div class="scale" id="weight-help"><span>仅 Chroma</span><span>BM25 / Chroma</span><span>仅 BM25</span></div>
+        </div>
+        <div class="control">
+          <label for="candidate_k">每路候选数 <output id="value-candidate_k" for="candidate_k">20</output></label>
+          <input id="candidate_k" type="range" min="5" max="50" value="20">
+          <div class="scale"><span>5</span><span>50</span></div>
+        </div>
+        <button class="primary" id="run" type="submit" disabled>开始测试</button>
+      </form>
+      <p class="status" id="status" role="status" aria-live="polite">正在核对手册版本和参考页码…</p>
+    </section>
+    <section class="card" aria-labelledby="metrics-title">
+      <div class="card-title"><h2 id="metrics-title">本次成绩</h2></div>
+      <div class="result-grid">
+        <div class="metric"><span>前 5 片段命中</span><b id="hit5" class="numeric">—</b></div>
+        <div class="metric"><span>首条命中</span><b id="hit1" class="numeric">—</b></div>
+        <div class="metric"><span>MRR</span><b id="mrr" class="numeric">—</b></div>
+      </div>
+      <p id="metrics-note">运行一次测试后显示成绩。</p>
+      <div id="bars" aria-hidden="true" hidden>
+        <div class="bar-row"><span>前 5</span><div class="track"><div class="fill" id="bar5"></div></div><span class="detail numeric" id="count5"></span></div>
+        <div class="bar-row"><span>首条</span><div class="track"><div class="fill" id="bar1"></div></div><span class="detail numeric" id="count1"></span></div>
+      </div>
+      <p class="explanation">前 5 个片段中只要出现参考页，即计为命中。MRR 按去重后的页码名次计算。</p>
+    </section>
+  </div>
+  <section class="card leaderboard" aria-labelledby="board-title">
+    <div class="card-title">
+      <h2 id="board-title">前三排行</h2>
+      <p class="order">依次按前 5 命中、MRR、首条命中排序</p>
+    </div>
+    <div class="table-wrap" id="with-results" hidden>
+      <table>
+        <thead><tr><th scope="col">名次</th><th scope="col">前 5 命中</th><th scope="col">MRR</th>
+          <th scope="col">常数</th><th scope="col">BM25 / Chroma</th><th scope="col">每路候选</th>
+          <th scope="col">参数</th></tr></thead>
+        <tbody id="leaderboard"></tbody>
+      </table>
+    </div>
+    <p class="empty" id="empty">还没有测试记录。</p>
+  </section>
+</main>
+<script>
+  const element = (id) => document.getElementById(id);
+  const keys = ["constant", "bm25_percent", "candidate_k"];
+  const form = element("parameters");
+  const run = element("run");
+  let defaults = { constant: 60, bm25_percent: 50, candidate_k: 20 };
+  const config = () => Object.fromEntries(keys.map((key) => [key, Number(element(key).value)]));
+  const weight = (value) => value + " / " + (100 - value);
+  const percent = (hits, total) => (hits / total).toLocaleString("zh-CN", {
+    style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1,
+  });
+  function updateControls() {
+    const settings = config();
+    for (const key of keys) {
+      element("value-" + key).value = key === "bm25_percent" ? weight(settings[key]) : settings[key];
+    }
+    element("bm25_percent").setAttribute("aria-valuetext",
+      "BM25 " + settings.bm25_percent + "%，Chroma " + (100 - settings.bm25_percent) + "%");
+  }
+  function apply(settings) {
+    for (const key of keys) element(key).value = settings[key];
+    updateControls();
+  }
+  function status(message, failed = false) {
+    element("status").textContent = message;
+    element("status").classList.toggle("failed", failed);
+  }
+  async function request(options) {
+    const response = await fetch("/api/benchmark", options);
+    const body = await response.json();
+    if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "请求未能完成，请重试。");
+    return body;
+  }
+  function showBoard(rows, total) {
+    const table = element("leaderboard");
+    table.replaceChildren();
+    element("with-results").hidden = rows.length === 0;
+    element("empty").hidden = rows.length !== 0;
+    for (const [index, row] of rows.entries()) {
+      const tr = table.insertRow();
+      tr.className = "numeric";
+      const values = [index + 1, percent(row.hit5, total), row.mrr.toFixed(3),
+        row.constant, weight(row.bm25_percent), row.candidate_k];
+      for (const value of values) tr.insertCell().textContent = value;
+      const reuse = document.createElement("button");
+      reuse.className = "plain";
+      reuse.type = "button";
+      reuse.textContent = "套用";
+      reuse.setAttribute("aria-label", "套用第 " + (index + 1) + " 名的参数");
+      reuse.addEventListener("click", () => apply(row));
+      tr.insertCell().append(reuse);
+    }
+  }
+  function showResult(result, total) {
+    element("mrr").textContent = result.mrr.toFixed(3);
+    for (const k of [5, 1]) {
+      const hits = result["hit" + k];
+      element("hit" + k).textContent = percent(hits, total);
+      element("bar" + k).style.width = (hits / total * 100) + "%";
+      element("count" + k).textContent = hits + " / " + total;
+    }
+    element("bars").hidden = false;
+    element("metrics-note").textContent = "常数 " + result.constant + " · BM25 / Chroma " +
+      weight(result.bm25_percent) + " · 每路候选 " + result.candidate_k;
+  }
+  form.addEventListener("input", updateControls);
+  element("reset").addEventListener("click", () => apply(defaults));
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (run.disabled) return;
+    const settings = config();
+    run.disabled = true;
+    form.setAttribute("aria-busy", "true");
+    status("正在测试。首次使用该候选数量时需要进行召回。");
+    try {
+      const { result, leaderboard, questions } = await request({
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings),
+      });
+      showResult(result, questions);
+      showBoard(leaderboard, questions);
+      status("测试完成，共 " + questions + " 道题。");
+    } catch (error) {
+      status(error.message, true);
+    } finally {
+      form.removeAttribute("aria-busy");
+      run.disabled = false;
+    }
+  });
+  request().then((data) => {
+    defaults = data.defaults;
+    updateControls();
+    element("scope").textContent = data.manuals + " 本入库手册 · " + data.questions +
+      " / " + data.total_questions + " 题已对齐 · 固定 Top " + data.top_k;
+    showBoard(data.leaderboard, data.questions);
+    status("就绪。每次测试使用相同的已对齐题集。");
+  }).catch((error) => {
+    element("scope").textContent = "评测范围暂不可用";
+    status(error.message, true);
+  }).finally(() => {
+    run.disabled = false;
+  });
+</script>
+</body>
+</html>
