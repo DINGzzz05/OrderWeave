@@ -2,45 +2,101 @@
 
 **[▶ 在线体验 OrderWeave](https://dingzzz05.github.io/OrderWeave/)** · 6 个场景的交互式录制回放，可切换场景、调节倍速、查看执行轨迹和数据变化。
 
+OrderWeave 是一个零售售后客服项目。用户可以查询订单、查阅产品手册，或在核对操作详情后提交退换货。控制台可以追踪每轮对话调用了哪些工具、修改了哪些数据，以及最终回复依据了哪些业务事件。
+
+| 模块 | 实现 |
+|---|---|
+| 服务与编排 | FastAPI、LangGraph、ReAct 工具循环、stdio MCP |
+| 持久化 | PostgreSQL、pgvector、Redis，也支持 SQLite 本地模式 |
+| 检索 | BM25、向量召回、RRF、Qwen 重排、父子分块 |
+| 控制台 | React、TypeScript、Vite、SSE、SVG、JSONL 回放 |
+
+## 本地运行
+
+只看录制轨迹可以直接打开上方在线体验。运行实时会话需要 Python 3.12、uv、Node.js 和兼容 Anthropic Messages 的模型服务。以下命令在项目根目录执行。
+
+```powershell
+uv sync
+# 保留已有的本地配置
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+在 `.env` 配置 `ANTHROPIC_API_KEY`、`LLM_MODEL`，按需设置 `ANTHROPIC_BASE_URL`。核对 `RETAIL_SEED_PATH` 和 `RETAIL_POLICY_PATH` 指向本地零售数据及政策文件。首次运行可以先关闭长期记忆并留空手册路径，待基础会话可用后再启用检索。
+
 ## 存储后端
 
 默认 `OW_STORAGE=sqlite`，保留原有 SQLite 文件与本地方案。设置 `OW_STORAGE=postgres` 后，同一套业务代码改用 PostgreSQL：每个原有数据库文件映射到独立的 `ow_<hash>` schema（保留临时会话隔离），普通表承载业务数据、三表状态和消息日志，`manual_rag` schema 承载版本化的 pgvector 向量索引和父子分块；LangGraph 检查点由 `PostgresSaver` 持久化。Redis 负责手册查询向量的短期缓存；配置 `ORDERWEAVE_TURN_REDIS_URL` 后，同一会话的租约和请求回执也由 Redis 协调。它不保存第二份业务事实。
 
 首次切换：
 
-1. 在 `.env` 设置 `OW_ADMIN_PASSWORD` 和 `OW_PG_DSN`（两者中的密码一致），并设置 `OW_STORAGE=postgres`。
+1. 在 `.env` 设置 `OW_ADMIN_PASSWORD` 和 `OW_PG_DSN`（前者是数据库管理员密码，后者包含应用账号 `ow_app` 的密码，建议分别设置），并设置 `OW_STORAGE=postgres`。
 2. 停止旧应用，启动依赖：`docker compose up -d --wait postgres redis`。
 3. 初始化扩展、应用角色并迁移旧数据（逐表/逐检查点校验，重复执行不会覆盖新数据）：`uv run python -m core.migrate_storage`。
 4. 如启用产品手册检索，先构建索引：`uv run python -m evaluation.harness.techmanualqa index-existing`。`uv run python -m api.start_demo` 在 PostgreSQL 模式下也会自动检查并构建索引。
 5. 启动应用：`uv run python -m api.start_demo` 或 `uv run python -m api.web_console`。
 
-`OW_ADMIN_PASSWORD` 只用于初始化，应用运行时只使用 `OW_PG_DSN` 中的 `ow_app`。SQLite 与 PostgreSQL 模式不双写；切回 `OW_STORAGE=sqlite` 即可使用原文件。
+`OW_ADMIN_PASSWORD` 只用于初始化，应用运行时只使用 `OW_PG_DSN` 中的 `ow_app`。SQLite 与 PostgreSQL 模式不双写；切回 `OW_STORAGE=sqlite` 会读取原文件，切换后新增的 PostgreSQL 数据不会自动同步回去。
 
-## 长期记忆
+## 三层记忆
 
-零售链路的记忆分为四层：本轮上下文是临时视图；短期记忆是会话级状态；长期记忆由语义条目与情景片段组成；所有向量/词法索引都是可重建的派生层。业务库始终是事实源，记忆只提供背景，不能作为身份、确认或授权。
+| 层次 | 回答的问题 | 存储与读取方式 |
+|---|---|---|
+| 工作记忆 | 本次会话刚才说了什么？ | `conversation_log` 按轮次和序号记录消息与工具往返，`context_state` 保存压缩边界和摘要。历史预算默认 32,000 tokens，超出后先省略早期快照和大段工具结果，仍超预算再尝试摘要。原日志保留。 |
+| 业务记忆 | 用户要办什么，授权了什么，实际办到了哪一步？ | `request_plan` 记录需求和进度，`pending_actions` 保存操作参数及数据指纹，`confirmation_decisions` 按轮次和操作 ID 记录授权，`retail_events` 记录执行事实。 |
+| 长期记忆 | 用户有哪些稳定偏好，过去遇到过什么问题？ | `memory_item` 保存偏好、实体和持续问题，`memory_episode` 保存单轮对话摘录。召回结果只作为背景，不能代替身份核验或操作授权。 |
+
+### 跨会话跟单
+
+身份绑定后，服务将私有记忆范围和业务用户 ID 组合为 `owner`。消息含订单号或“上次”“进度”等追问词时，`prepare_state` 查询其他会话的相关请求。业务 Agent 也可以通过 `search_user_requests` 主动查询。涉及退款、发货等实时状态时，仍需核对订单和业务事件。
+
+- 同库直查优化在本地工作区实现。按 `request_plan(owner, updated_at)` 查询，并核对会话身份与订单归属。尚未包含该优化的版本通过 `request_plan_index` 查询。
+- 独立会话库需要显式配置共享目录。Web 控制台开启录制时会配置共享请求索引。相同的 owner 不会自动打通隔离的长期记忆表。
+
+### 长期记忆如何写入
+
+```mermaid
+flowchart TD
+    A["回复完成并通过业务校验"] --> B["save_turn 保存对话及消息日志"]
+    B --> C{"已启用记忆、有 owner、处理成功且非按钮确认？"}
+    C -->|是| D["同一事务写入 memory_outbox"]
+    C -->|否| E["提交会话数据"]
+    D --> E
+    E --> F["结束本轮请求"]
+    E -->|已入队| G["asyncio.Event 唤醒 Worker"]
+    H["定时轮询，默认 5 秒"] --> I["领取待处理任务"]
+    G --> I
+    I --> J["保存用户原话和最终回复摘录"]
+    I -->|值得抽取| K["模型提出新增、替代或撤回建议"]
+    K --> L["核验用户原话及目标记录"]
+    J --> M["持久化记忆并更新向量与任务状态"]
+    L --> M
+```
+
+`asyncio.create_task` 启动进程内 Worker。通知只负责唤醒，数据库保存待处理任务。入队失败由保存点隔离，后台抽取遇到可重试错误时退避重试。只有通过筛选的消息才会触发语义抽取模型调用，费用计入预算账本。
+
+- **语义条目**分为 `preference`、`entity` 和 `issue`。模型只能引用用户原话，后端校验后写入条目、证据和变更事件。旧条目可被替代或撤回。
+- **情景片段**取自用户原话和最终回复，各最多截取 1,200 字符，默认保留 30 天。它与当前会话的压缩摘要独立生成。
+- **画像**复用有效、非敏感的偏好和实体，最多取 3 条。零售长期记忆有独立的画像筛选逻辑，不能仅凭旧配置 `RETAIL_PROFILE_ENABLED` 判断是否注入。
+
+### 长期记忆如何召回
 
 ```mermaid
 flowchart LR
-    A["完成轮次"] -->|"save_turn 同事务"| B[("memory_outbox")]
-    B --> C["MemoryWorker"]
-    C --> D["MemoryStore"]
-    D -->|"quote 校验 / 生命周期"| E[("memory_item + memory_evidence + memory_event")]
-    C -->|"轮次派生 / TTL"| F[("memory_episode")]
-    E & F -->|"向量 + 词法"| G["派生索引<br/>SQLite 向量 / PG pgvector"]
-    G -->|"owner 过滤 · RRF · 重排 · 衰减 · 预算"| H["recall 背景块"]
-    H --> I["ContextEngine 本轮上下文"]
+    A["用户原话 + owner"] --> B["有效条目与其他会话的情景片段"]
+    B --> C["BM25"]
+    B --> D["向量检索"]
+    C --> E["RRF 融合"]
+    D --> E
+    E --> F["可选重排、时间衰减、类型加权"]
+    A --> G["稳定画像"]
+    G --> H["按 ID 去重并控制预算"]
+    F --> H
+    H --> I["注入本轮角色上下文"]
 ```
 
-- **短期记忆**：`conversation_log`、`task_facts`、`request_plan` 等会话级状态保持原样。
-- **语义记忆**：`memory_item` 保存偏好、稳定实体和未解决事项；每条必须有 `memory_evidence` 中的用户原话且通过 `quoted()` 校验；支持 add / supersede / retract / expired 生命周期和 owner 级容量上限。模型只从用户原话提出增量，Assistant、工具和模型推断不能成为长期事实。
-- **情景记忆**：`memory_episode` 由完成轮次派生，带 TTL（默认 30 天），超龄或超出上限会清理。
-- **异步写入**：`save_turn` 在同一事务写 `memory_outbox`（失败用 SAVEPOINT 隔离，不阻断回复）；worker 异步消费、退避重试，超过重试次数后仍保留情景摘录并将队列标记为 `failed`。
-- **读取**：`recall` 只返回 owner 匹配且有效的条目；词法与向量召回经 RRF 融合，可选 Qwen 重排、时间衰减、类别配额和字符预算；结果作为不可信背景注入，不参与业务授权。
-- **画像**：不再保存 LLM 覆写的单个 JSON；稳定偏好由 active 语义条目的视图生成。`RETAIL_PROFILE_ENABLED` 仅保留给旧 `/chat` 路径。
-- **用户遗忘**：`forget` 撤回条目，删除证据与来源轮次的情景片段；完整对话日志按独立的数据保留策略处理。
-- **存储**：SQLite 与 PostgreSQL 共用同一套表；PostgreSQL 模式额外使用 `memory_vec_<hash>` 表保存 pgvector 向量。向量模型变更后运行 `reindex`，索引可随时从业务表重建。
-- **成本**：开启后每个成功且非确认的轮次会异步增加一次记忆抽取模型调用，计入同一个预算账本；设置 `RETAIL_MEMORY_EXTRACT=false` 可关闭语义抽取，仍保留情景记忆和检索。
+语义条目和情景片段的排序半衰期分别为 120 天和 30 天，类型权重分别为 1 和 0.75。动态召回最多取 4 条语义记忆、2 条情景记忆，与画像共享 8 条、2,400 字符的总预算。向量不可用时可使用词法召回。长期记忆读取超时会跳过本轮注入。
+
+实现入口见 [会话编排](agents/retail_agent.py)、[上下文编译](core/context_engine.py)、[长期记忆](memory/long_term.py) 和 [记忆存储](memory/store.py)。
 
 长期记忆配置（`.env`）：
 
@@ -70,36 +126,28 @@ uv run python -m memory.cli reindex --owner <owner> --embedding qwen
 
 `owner` 是 `request_memory_owner(memory_scope, retail_user_id)` 的结果；如果只知道作用域与绑定用户，可改传 `--memory-scope <scope> --retail-user-id <user>`。旧的 `/chat` 路径仍使用 Redis + Chroma 的 `MemoryManager`，不影响零售链路。
 
-## 会话流程
+## 会话流程与角色路由
 
 ```mermaid
 flowchart TD
-    A["Web 控制台 · API · 命令行"] --> B["加载会话状态"]
-    B --> C{"LangGraph 路由"}
-    C -->|新请求| D["单 Agent 或多 Agent 处理"]
-    C -->|待确认操作| E["判断用户是否确认操作"]
-    D --> F["更新处理结果"]
-    E --> F
-    F --> G{"还需用户补充或确认？"}
-    G -->|是| H["保存检查点并等待回复"]
-    H -->|下一条消息| B
-    G -->|否| I["返回最终答复"]
+    A["用户消息或确认按钮"] --> B["prepare_state 读取状态并整理本轮请求"]
+    B --> C{"route_agent 分流并选择角色"}
+    C -->|按钮确认| D["confirm_action 按操作 ID 处理"]
+    C -->|撤回| E["cancel_return 作废待确认操作"]
+    C -->|业务请求或文字确认| F["业务角色执行 ReAct 循环"]
+    F --> G["角色交接与结果汇总"]
+    D --> H["update_result 核实业务事实并保存回复"]
+    E --> H
+    G --> H
+    H --> I{"仍有已展示的待确认操作？"}
+    I -->|是| J["wait_user 保存检查点并挂起"]
+    J -->|恢复| B
+    I -->|否| K["结束本轮"]
 ```
 
-## 意图识别与角色协作
+多角色模式按意图选择综合客服、技术支持、交易售后或人工交接角色。辅助角色默认关闭。启用时，辅助角色先执行只读任务，主角色最后处理业务操作。每个角色只能使用自己白名单内的工具。路由结果不能授予写权限。
 
-```mermaid
-flowchart TD
-    A["用户消息与未完成请求"] --> B["识别意图"]
-    B --> C{"选择处理角色"}
-    C --> D["综合客服"]
-    C --> E["技术支持"]
-    C --> F["账单客服"]
-    C --> G["转人工处理"]
-    D & E & F & G --> H{"需要其他角色接手？"}
-    H -->|是| C
-    H -->|否| I["汇总各角色的处理结果"]
-```
+按钮确认携带操作 ID，文字确认结合已展示的操作和用户原话判断。涉及多笔操作且对象不明确时，应先澄清。
 
 ## 上下文与 Agent 执行
 
@@ -144,18 +192,43 @@ flowchart TD
     G --> H["根据事件返回处理结果"]
 ```
 
-## 知识库混合检索
+## 产品手册 RAG
+
+业务 Agent 结合对话确定产品型号，将问题改写成独立查询、英文关键词和备用查询。一次工具调用可拆成最多三个子问题。商品编号需要来自本轮已授权的订单查询，并通过语料目录中的 `manual_catalog.json` 映射到手册。型号不明确时追问用户。
 
 ```mermaid
 flowchart LR
-    A["用户问题"] --> B["向量检索（ChromaDB / pgvector）"]
-    A --> C["BM25 关键词检索"]
-    B & C --> D["RRF 融合"]
+    A["按手册过滤"] --> B["BM25 倒排索引"]
+    A --> C["向量召回"]
+    B --> D["RRF 融合"]
+    C --> D
     D --> E["Qwen 重排"]
-    E --> F["相关知识片段"]
+    E --> F["检查子问题覆盖，必要时重试一次"]
+    F --> G["合并命中，回查父块"]
+    G --> H{"证据充分？"}
+    H -->|否| I["说明证据不足"]
+    H -->|是| J["核验引用、数值和语义支持"]
+    J --> K["按原始文档渲染页码"]
 ```
 
+最多保留 5 个直接命中，扩展后正文总预算为 12,000 字符。向量检索失败且有关键词结果时可退回 BM25，重排失败时保留 RRF 顺序。重排阈值默认 0.5，需用独立验证集校准。
+
+### Qwen 配置示例
+
+```dotenv
+RETAIL_EMBEDDING_MODEL=qwen
+RETAIL_ENABLE_MEMORY=true
+RETAIL_MEMORY_EMBEDDING_MODEL=qwen
+RETAIL_MANUAL_EMBEDDING_MODEL=qwen3.7-text-embedding-flash
+```
+
+长期记忆使用本地 Qwen3-Embedding-0.6B，需要准备 [模型文件和推理环境](mcp_tools/qwen_embedding.py)。手册使用云端模型时需配置 `DASHSCOPE_BASE_URL`、`DASHSCOPE_API_KEY` 和 `RETAIL_MANUAL_CORPUS_PATH`。建库时手册片段、检索时查询文本会发送到嵌入服务。两种模型输出均为 1,024 维，向量空间独立。更换模型后需分别重建对应索引。
+
+实现入口见 [检索工具](mcp_tools/manual_pipeline.py)、[pgvector 索引](mcp_tools/pg_manual.py) 和 [回复校验](agents/manual_guard.py)。
+
 ## 控制台与回放
+
+FastAPI 通过 SSE 推送执行事件。前端用 React 和 TypeScript 管理会话状态，用 SVG 绘制工作流。在线体验读取录制文件，实时调用需要启动本地服务。
 
 ```mermaid
 flowchart TD
