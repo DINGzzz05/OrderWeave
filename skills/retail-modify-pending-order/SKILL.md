@@ -9,6 +9,10 @@ enabled: true
 
 # Playbook
 
+- For the same order, finish requested shipping and order-payment changes before changing items. Item changes lock the order. When details are complete, prepare the first reversible step now, wait for its own confirmation and completion, then recheck the order before continuing.
+- On a tool turn, emit exactly one tool call with no accompanying text. Wait for the result before showing confirmation details.
+- For a shipping-only request, use the supplied order address without changing profile defaults.
+
 1. Read the order with get_order_details and check that its status is exactly `pending`.
 2. Items:
    - Item modification can happen only once per order and afterwards the order cannot be modified or cancelled again, so first ask the user to list every item they want to change and confirm the list is complete.
